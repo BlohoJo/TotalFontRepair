@@ -1,0 +1,6 @@
+fonttools>=4.38
+freetype-py>=2.3
+brotli>=1.0
+opentype-sanitizer>=8.0
+# optional: afdko (provides "tx" for CFF re-writing)
+py7zr>=0.20   # only needed by --install-tools (unpacks the ttfautohint .7z)
