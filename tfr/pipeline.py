@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import traceback
 
-from . import sfnt_raw, sfnt_tables, validate, external, type1, pfm_afm, fon
+from . import sfnt_raw, sfnt_tables, validate, external, type1, pfm_afm, fon, hinting
 from .sfnt_tables import RepairLog
 
 STATUS_OK = "ok"
@@ -35,6 +35,7 @@ class Result(object):
         self.companions = []   # same, for afm/pfm
         self.verification = ""
         self.error = ""
+        self.hinting = ""
 
     def method(self, m):
         self.methods.append(m)
@@ -43,7 +44,7 @@ class Result(object):
         return {
             "file": self.src, "format": self.format, "status": self.status,
             "glyphs_kept": self.glyphs_kept, "glyphs_total": self.glyphs_total,
-            "methods": " > ".join(self.methods), "verification": self.verification,
+            "methods": " > ".join(self.methods), "verification": self.verification, "hinting": self.hinting,
             "notes": " | ".join(self.notes)[:4000], "error": self.error[:1000],
             "outputs": "; ".join(n for n, _ in self.outputs + self.companions),
         }
@@ -172,8 +173,9 @@ def _unlink(p):
 
 
 class Options(object):
-    def __init__(self, use_ots=True, use_fontforge=True, strip_hints=False, autohint=False, verbose=False,
+    def __init__(self, use_ots=True, use_fontforge=True, strip_hints=False, autohint=None, verbose=False,
                  keep_long_fontnames=False):
+        # autohint: None (off) or one of hinting.MODES: "missing", "bad", "all"
         self.use_ots = use_ots
         self.max_fontname = 0 if keep_long_fontnames else type1.WINDOWS_MAX_FONTNAME
         self.use_fontforge = use_fontforge and external.fontforge_available()
@@ -333,11 +335,50 @@ def _repair_ttc(data, ext, res, opts, filename_hint):
     return out, log, v, len(fonts), sub_ok
 
 
+def _maybe_autohint(out, v, ext, res, opts, log):
+    """--autohint post-step: assess the (already repaired and verified) font's hinting and, if
+    the chosen mode says so, replace it with ttfautohint output.  Never makes things worse: the
+    hinted font must pass the same verification, otherwise the unhinted result is kept."""
+    if not opts.autohint:
+        return out, v
+    rep = hinting.assess(out)
+    res.hinting = rep.summary()
+    do, why = hinting.should_autohint(rep, opts.autohint)
+    if not do:
+        res.hinting += " -> kept (%s)" % why
+        return out, v
+    if not external.find_tool("ttfautohint"):
+        res.hinting += " -> NOT hinted (ttfautohint not installed)"
+        log.add("--autohint: ttfautohint is not installed - font left as is")
+        return out, v
+    res.method("ttfautohint")
+    new, msg = hinting.run_ttfautohint(out, rep)
+    if new is None:
+        res.hinting += " -> NOT hinted (ttfautohint failed)"
+        log.add("--autohint: ttfautohint failed: %s" % (msg or "no output").strip()[:200])
+        return out, v
+    v2 = validate.validate_sfnt(new, None, use_ots=opts.use_ots, use_fontforge=opts.use_fontforge, ext=ext)
+    if not v2.ok:
+        res.hinting += " -> NOT hinted (ttfautohint output failed verification)"
+        log.add("--autohint: ttfautohint output failed verification (%s) - unhinted font kept" % v2.details()[:200])
+        return out, v
+    rep2 = hinting.assess(new)
+    if rep2.kind == "bad":
+        res.hinting += " -> NOT hinted (ttfautohint output itself tested defective)"
+        log.add("--autohint: ttfautohint output failed the render check (%s) - previous font kept" % rep2.reason[:200])
+        return out, v
+    res.hinting += " -> auto-hinted (%s)" % why
+    log.add("auto-hinted with ttfautohint (%s%s)" % (why, ("; " + msg) if msg else ""))
+    return new, v2
+
+
 def repair_sfnt_file(data, fmt, res, opts, out_name):
     ext = "." + ("ttc" if fmt == "ttc" else fmt)
     hint = os.path.splitext(os.path.basename(res.src))[0]
     if fmt == "ttc":
         out, log, v, n_sub, n_ok = _repair_ttc(data, ext, res, opts, hint)
+        if opts.autohint:
+            res.hinting = "n/a (collection - ttfautohint cannot process .ttc files)"
         res.notes.extend(log.items)
         if out is None:
             res.status = STATUS_UNRECOVERABLE
@@ -355,6 +396,8 @@ def repair_sfnt_file(data, fmt, res, opts, out_name):
             res.status = STATUS_REPAIRED if out != data else STATUS_OK
         return
     out, log, v = _escalate_sfnt(data, ext, res, opts, hint)
+    if out is not None and v is not None and v.ok:
+        out, v = _maybe_autohint(out, v, ext, res, opts, log)
     res.notes.extend(log.items)
     if out is None:
         res.status = STATUS_UNRECOVERABLE

@@ -267,7 +267,7 @@ def progress(row, done, n, verbose):
 
 
 CSV_FIELDS = ["file", "format", "status", "glyphs_kept", "glyphs_total", "seconds", "methods", "verification",
-              "outputs", "error", "notes"]
+              "hinting", "outputs", "error", "notes"]
 
 
 def write_reports(dst, rows, src_label):
@@ -375,13 +375,21 @@ def main(argv=None):
     ap.add_argument("--no-ots", action="store_true", help="skip the OTS sanitizer check/strategy")
     ap.add_argument("--no-pip-install", action="store_true", help="do not auto-install missing Python packages")
     ap.add_argument("--strip-hints", action="store_true", help="always remove TrueType hinting instructions")
-    ap.add_argument("--autohint", action="store_true", help="re-hint with ttfautohint when hinting had to be removed (needs ttfautohint)")
+    ah = ap.add_mutually_exclusive_group()
+    ah.add_argument("--autohint", action="store_const", const="bad", dest="autohint", default=None,
+                    help="auto-hint TrueType fonts that have NO hinting or demonstrably DEFECTIVE hinting with ttfautohint; "
+                         "fonts whose existing hinting passes the render check are left untouched (needs ttfautohint)")
+    ah.add_argument("--autohint-missing", action="store_const", const="missing", dest="autohint",
+                    help="auto-hint only TrueType fonts that have no hinting at all")
+    ah.add_argument("--autohint-all", action="store_const", const="all", dest="autohint",
+                    help="replace the hinting of EVERY TrueType font with ttfautohint output")
     ap.add_argument("--jobs", type=int, default=min(8, multiprocessing.cpu_count()), help="parallel workers (folder mode)")
     ap.add_argument("--keep-long-fontnames", action="store_true",
                     help="do not shorten Type 1 /FontName values longer than 31 characters (Windows will refuse to install such fonts)")
     ap.add_argument("--install-tools", action="store_true",
                     help="download portable Windows builds of the optional tools (t1utils, ttfautohint) into the tools\\ folder next to this script")
-    ap.add_argument("--verbose", "-v", action="store_true")
+    ap.add_argument("--verbose", "-v", action="store_true",
+                    help="print the repair notes for every file on the console (by default only partial/failed/unrecoverable files show them)")
     args = ap.parse_args(argv)
 
     import platform

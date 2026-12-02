@@ -66,7 +66,7 @@ TOOL_INFO = {
         "win_paths": [os.path.join(TOOLS_DIR, "ttfautohint"), r"C:\Program Files\ttfautohint", r"C:\Program Files (x86)\ttfautohint", r"C:\ttfautohint"],
         "url": "https://sourceforge.net/projects/freetype/files/ttfautohint/1.8.4/ttfautohint-1.8.4-win32.7z/download\n"
                "%s(download page: https://freetype.org/ttfautohint/#download ; or run:  python total_font_repair.py --install-tools)" % (" " * 25),
-        "purpose": "optional re-hinting of TrueType fonts whose corrupt hinting had to be removed (--autohint)",
+        "purpose": "optional auto-hinting of TrueType fonts that have no / defective hinting (--autohint)",
     },
     "tx": {
         "required": False,
@@ -312,7 +312,7 @@ def t1utils_roundtrip(data, out_kind="pfb", timeout=120):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def ttfautohint(data, timeout=300):
+def ttfautohint(data, timeout=300, symbol=False):
     exe = find_tool("ttfautohint")
     if not exe:
         return None, "ttfautohint not available"
@@ -322,7 +322,10 @@ def ttfautohint(data, timeout=300):
     try:
         with open(src, "wb") as f:
             f.write(data)
-        r = subprocess.run([exe, "--no-info", "--windows-compatibility", "--symbol", src, dst], capture_output=True, timeout=timeout)
+        cmd = [exe, "--windows-compatibility", "--ttfa-table", "--hinting-range-min=8", "--hinting-range-max=50"]
+        if symbol:
+            cmd.append("--symbol")
+        r = subprocess.run(cmd + [src, dst], capture_output=True, timeout=timeout)
         if r.returncode == 0 and os.path.exists(dst):
             with open(dst, "rb") as f:
                 return f.read(), ""

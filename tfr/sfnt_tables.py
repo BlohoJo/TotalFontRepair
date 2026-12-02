@@ -209,21 +209,53 @@ def _glyph_length_at(g, pos):
         return p - pos
 
 
+def _sane_header(g, q):
+    """Header at q parses and has a believable contour count / bbox."""
+    try:
+        ln = _glyph_length_at(g, q)
+    except ValueError:
+        return None
+    nc, xmin, ymin, xmax, ymax = struct.unpack(">hhhhh", g[q:q + 10])
+    if nc > 300 or max(abs(xmin), abs(ymin), abs(xmax), abs(ymax)) > 16384:
+        return None
+    return ln
+
+
 def _next_glyph_start(g, pos, limit):
     """Given that a glyph ended at pos (unpadded), find the start of the next
-    glyph record, honouring 2/4 byte padding conventions."""
-    for pad in (0, 1, 2, 3):
-        q = pos + pad
+    glyph record, honouring 2/4 byte padding conventions.  Aligned candidates
+    are tried first: an odd offset is only accepted when nothing aligned parses,
+    because random bytes at an odd offset frequently *look* like a glyph header
+    (e.g. 0 contours followed by a huge instruction count) and swallow kilobytes."""
+    if pos >= limit:
+        return limit
+    cands = []
+    if pos % 2:
+        cands = [pos + 1, pos + 3, pos]
+    else:
+        cands = [pos, pos + 2]
+    # first pass: sane header AND the record after it parses too (or reaches the end)
+    for q in cands:
         if q >= limit:
             return limit
-        if (q % 2) and pad != 0:
+        ln = _sane_header(g, q)
+        if ln is None:
             continue
+        end = q + ln
+        if end >= limit - 1:
+            return q
+        for q2 in ([end, end + 2] if end % 2 == 0 else [end + 1, end + 3, end]):
+            if q2 >= limit or _sane_header(g, q2) is not None:
+                return q
+    # second pass: anything that parses at all
+    for q in cands:
+        if q >= limit:
+            return limit
         try:
             _glyph_length_at(g, q)
             return q
         except ValueError:
             continue
-    # could not find a plausible next glyph
     return None
 
 
@@ -257,6 +289,21 @@ def scan_glyf(g, max_glyphs=65535, resync=True, info=None):
     if info is not None:
         info.setdefault("resyncs", [])
     while pos < n and len(offsets) - 1 < max_glyphs:
+        # A long run of zero bytes is lost data (or trailing padding), not hundreds of
+        # 12-byte empty glyphs: skip it as one gap.
+        zl = min(48, n - pos)
+        if zl >= 24 and g[pos:pos + zl] == b"\0" * zl:
+            q = pos
+            while q < n and g[q] == 0:
+                q += 1
+            if info is not None:
+                info.setdefault("zero_gaps", []).append((pos, q))
+            if q >= n - 12:
+                break
+            if offsets[-1] != q:
+                offsets.append(q)   # the gap counts as one (empty) glyph slot
+            pos = q
+            continue
         try:
             ln = _glyph_length_at(g, pos)
             end = pos + ln
@@ -366,6 +413,9 @@ def fix_glyf_loca(tables, num_glyphs, log):
         if info.get("resyncs"):
             log.add("glyf data lost sync %d time(s) (first at byte %d); glyphs after a damaged region were recovered "
                     "but their glyph indices may be shifted relative to cmap/hmtx" % (len(info["resyncs"]), good[-1] + info["resyncs"][0][0]))
+        if info.get("zero_gaps"):
+            log.add("glyf contains %d zero-filled region(s) totalling %d bytes - glyph data there is lost" % (
+                len(info["zero_gaps"]), sum(b - a for a, b in info["zero_gaps"])))
         if num_glyphs and len(vals) > num_glyphs + 1:
             vals = vals[:num_glyphs + 1]
         if len(vals) < 2:
@@ -374,11 +424,38 @@ def fix_glyf_loca(tables, num_glyphs, log):
         log.add("loca rebuilt by scanning glyf (%d entries valid, %d recovered by scan)" % (
             len(good) - 1, len(vals) - len(good)))
     f, vals = chosen
+    rebuilt_by_scan = any(i.startswith("loca rebuilt by scanning") for i in log.items)
+    # A loca that is structurally valid but degenerate (e.g. all zeros, or offsets that stop
+    # long before the end of glyf) would turn a font full of outlines into empty glyphs.
+    # If the loca accounts for less than half of a substantial glyf, see whether walking glyf
+    # finds the real glyphs instead.
+    if len(glyf) >= 1024 and vals[-1] < len(glyf) * 0.5:
+        info = {}
+        scanned = scan_glyf(glyf, num_glyphs or 65535, info=info)
+        n_scanned = len(scanned) - 1
+        n_nonempty_loca = sum(1 for a, b in zip(vals, vals[1:]) if b > a)
+        if n_scanned >= max(8, n_nonempty_loca * 2) and scanned[-1] > vals[-1] and scanned[-1] >= len(glyf) * 0.5:
+            log.add("loca was degenerate (described %d bytes of the %d-byte glyf table, %d non-empty glyphs) - "
+                    "rebuilt by scanning glyf (%d glyphs found)" % (vals[-1], len(glyf), n_nonempty_loca, n_scanned))
+            if num_glyphs and n_scanned > num_glyphs:
+                scanned = scanned[:num_glyphs + 1]
+            if info.get("resyncs"):
+                log.add("glyf data lost sync %d time(s) during the scan" % len(info["resyncs"]))
+            if info.get("zero_gaps"):
+                log.add("glyf contains %d zero-filled region(s) totalling %d bytes - glyph data there is lost" % (
+                    len(info["zero_gaps"]), sum(b - a for a, b in info["zero_gaps"])))
+            f, vals = 1, scanned
+            rebuilt_by_scan = True
     n = len(vals) - 1
     if num_glyphs and n < num_glyphs:
         # fewer glyphs than maxp - pad with empty glyphs
         vals = vals + [vals[-1]] * (num_glyphs - n)
-        log.add("loca padded from %d to %d glyphs (empty glyphs added)" % (n, num_glyphs))
+        if rebuilt_by_scan:
+            # the scan could not find these glyphs' data - they are genuinely lost
+            log.glyphs_lost += num_glyphs - n
+            log.add("loca padded from %d to %d glyphs - the outlines of the %d missing glyphs could not be found in glyf (lost)" % (n, num_glyphs, num_glyphs - n))
+        else:
+            log.add("loca padded from %d to %d glyphs (empty glyphs added)" % (n, num_glyphs))
         n = num_glyphs
     if vals[-1] < len(glyf):
         pass  # trailing junk in glyf is harmless

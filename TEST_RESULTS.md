@@ -11,6 +11,38 @@ t1utils, ttfautohint. 8 worker processes.
 
 
 
+
+## 2026-12-02 (later): --autohint implemented, glyf scanner fixes
+
+* **`--autohint` did nothing before this change.** The flag was parsed and stored but never read
+  by the pipeline - no font was ever auto-hinted by v1-v3. It now exists in three forms
+  (`--autohint-missing`, `--autohint`, `--autohint-all`) driven by a hinting assessment
+  (`tfr/hinting.py`, see README "Hinting and --autohint"). Linux test on a 7-font sample
+  (no-hint / sparse-hint / exploding-hint / three good / one CFF): each mode hinted exactly the
+  classes the README table says; CFF skipped; the ttfautohint output re-assessed as `ttfautohint`
+  and a second pass with `--autohint` kept all of them. Assessment over 400 of the Windows-repaired
+  fonts: 280 good, 109 none, 8 bad, 3 n/a, 12 s total. **Not run on Windows** - the Windows
+  ttfautohint build takes the same options, but please confirm with a run.
+* **Degenerate loca.** `(BAD)Ashby Black (COPY 2).ttf` has a 41 KB glyf table but an all-zero
+  loca; v3 accepted the zero loca as "valid" and shipped a font with 249 empty glyphs labelled
+  `repaired 249/249`. The loca/glyf consistency step now rebuilds loca from a glyf scan whenever
+  the loca covers less than half of a substantial glyf and the scan finds clearly more glyphs.
+  Result: 188 of 249 glyphs recovered (the full printable ASCII range), `partial 188/249`.
+* **Glyf scanner.** Two fixes found while doing that: (1) after a glyph that ends on an odd byte
+  the scanner tried the odd offset first, where random bytes often parse as "0 contours +
+  12288 instruction bytes" and swallow kilobytes - aligned offsets are now tried first and a
+  candidate must be followed by another sane record; (2) zero-filled regions were walked as
+  hundreds of 12-byte empty glyphs - they are now skipped as one gap and counted as lost glyph
+  data. Glyphs padded in because the scan could not find them now count as *lost* (status
+  `partial`), where v3 counted them as kept.
+* **Regression over the full 2,326-font corpus (Linux, Python 3.9):** 2263 repaired, 20 ok,
+  40 partial, 0 failed, 3 unrecoverable. Compared with Windows run #3 file by file, 33 files
+  changed status or glyph counts. For every one of them the number of glyphs with actual outlines
+  in the output is **equal or higher** than before (e.g. AvantGarde-Demi 38 -> 218, Ashby Black
+  0 -> 188, Paisley Two 190 -> 243, Copperplate 201 -> 228, BACKS 101 -> 144, R 27 -> 70); the
+  rest of the differences are the honest accounting (`partial` with the real loss instead of
+  `repaired N/N` for fonts whose glyphs were already empty in v3).
+
 ## Windows 10 run #3 (user-supplied `Repaired` folder, 2026-12-02) - verified clean
 
 Result on Windows 10 22H2 / Python 3.11.9 x64 / FontForge 2025.10.9: **2275 repaired, 17 ok,
