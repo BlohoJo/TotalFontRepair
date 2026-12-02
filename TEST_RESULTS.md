@@ -261,3 +261,14 @@ rewrite of the same nameID where it exists, so the version string stays consiste
 `validate.check_windows_rules` now flags "(3,0) cmap without (3,0) name records" so the Linux
 run fails the same way GDI does. Verified on Linux: Kanji B and Legacy Regular now hint and
 pass WinRules; the 7-font and 5-font samples behave as before. Not yet run on Windows.
+
+## 2026-12-02 (Windows run #6 by the user, same 4,341 files, code at 8fd4470)
+
+Status totals unchanged (2272 / 12 / 40 / 0 / 95 / 1922). Hinting: 638 auto-hinted (no
+hinting), 31 re-hinted, 1421 kept, 2 `NOT hinted (ttfautohint failed)` (Gallary High, Jacofsky -
+"broken table", expected). Kanji B and Legacy Regular are now auto-hinted: ttfautohint's output
+had 8 / 7 name records restored, and both pass WinGDI and WinGDI+ on Windows 10 (TTFA, fpgm,
+prep and per-glyph instructions confirmed in the delivered files). No
+`ttfautohint output failed verification` rows remain. The only two verification FAIL rows are the
+long-standing partials (eRCos) aosl - empty cmap, Celebration Text Fancy.fon - truncated
+resources), unchanged.
