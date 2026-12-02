@@ -327,6 +327,52 @@ def _strip_for_rehint(data):
         return data
 
 
+def _restore_name_records(orig_data, new_data):
+    """ttfautohint rewrites the name table and drops records it considers duplicates - in
+    particular the (3,0) Windows-Symbol records of a symbol font, keeping only (3,1).  Windows
+    GDI insists that a (3,0)-cmap font also has (3,0) name records and refuses the font
+    otherwise.  Put back every (platform, encoding, language, nameID) record that existed before
+    and is gone afterwards; records ttfautohint changed (the version string) are kept as is.
+    Returns (bytes, number of records restored)."""
+    try:
+        old = _tt(orig_data)
+        new = _tt(new_data)
+        if "name" not in old or "name" not in new:
+            return new_data, 0
+        have = set((r.platformID, r.platEncID, r.langID, r.nameID) for r in new["name"].names)
+        added = 0
+        for r in old["name"].names:
+            key = (r.platformID, r.platEncID, r.langID, r.nameID)
+            if key in have:
+                continue
+            # prefer ttfautohint's text when it rewrote the same nameID for another encoding
+            # of the same platform (e.g. the version string), so all encodings agree
+            twin = [n for n in new["name"].names
+                    if n.platformID == r.platformID and n.langID == r.langID and n.nameID == r.nameID]
+            string = twin[0].string if twin else r.string
+            new["name"].names.append(_make_name_record(r, string))
+            have.add(key)
+            added += 1
+        if not added:
+            return new_data, 0
+        out = io.BytesIO()
+        new.save(out)
+        return out.getvalue(), added
+    except Exception:  # noqa
+        return new_data, 0
+
+
+def _make_name_record(template, string):
+    from fontTools.ttLib.tables._n_a_m_e import NameRecord
+    rec = NameRecord()
+    rec.platformID = template.platformID
+    rec.platEncID = template.platEncID
+    rec.langID = template.langID
+    rec.nameID = template.nameID
+    rec.string = string
+    return rec
+
+
 def run_ttfautohint(data, rep):
     """Run ttfautohint on a TrueType font.  Returns (bytes or None, message).
 
@@ -344,6 +390,10 @@ def run_ttfautohint(data, rep):
     for _ in range(3):
         out, msg = external.ttfautohint(data, symbol=symbol, ignore_restrictions=ignore)
         if out is not None:
+            out, restored = _restore_name_records(data, out)
+            if restored:
+                notes.append("%d name record(s) ttfautohint had dropped were put back (Windows needs e.g. "
+                             "(3,0) name records for a (3,0) symbol cmap)" % restored)
             return out, "; ".join(notes)
         if not msg:
             break

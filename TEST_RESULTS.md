@@ -240,3 +240,24 @@ Fixes made from this run (verified on Linux only, ttfautohint 1.8.3):
 * Orphan .afm/.pfm files were reported as "metrics companion - processed together with its
   .pfb/.pfa" although no .pfb/.pfa existed; the message now says they are standalone metrics
   files with no font to repair against, copied to `Skipped\`.
+
+## 2026-12-02 (Windows run #5 by the user, same 4,341 files, code at 2df4254)
+
+Identical status totals to run #4. Hinting: 636 auto-hinted (no hinting), 31 re-hinted
+(defective), 1421 kept. The fsType retry worked on all 7 fonts (Box, spacejunkXL, ALd3D Skew,
+American Donuts, IRENE Bold, Lumpy1, Legacy Regular); the `--symbol` retry ran on Kanji B.
+Remaining failures: Gallary High and Jacofsky ("broken table", expected), plus two new
+`NOT hinted (ttfautohint output failed verification)` - Kanji B and Legacy Regular, rejected
+by `AddFontResourceEx`.
+
+Root cause (reproduced on Linux by diffing the font before/after ttfautohint): both fonts have
+only a (3,0) symbol cmap; ttfautohint rebuilds the name table and drops the (3,0) name records,
+keeping just (3,1). GDI requires (3,0) name records for a (3,0)-cmap font. All 7 (3,0)-only
+fonts in the corpus would hit this whenever ttfautohint runs on them.
+
+Fix: `hinting._restore_name_records` puts back every (platform, encoding, language, nameID)
+record that existed before ttfautohint and is missing afterwards (text taken from ttfautohint's
+rewrite of the same nameID where it exists, so the version string stays consistent), and
+`validate.check_windows_rules` now flags "(3,0) cmap without (3,0) name records" so the Linux
+run fails the same way GDI does. Verified on Linux: Kanji B and Legacy Regular now hint and
+pass WinRules; the 7-font and 5-font samples behave as before. Not yet run on Windows.

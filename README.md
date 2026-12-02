@@ -119,8 +119,11 @@ font's `OS/2 fsType` "restricted license embedding" bit is set, ttfautohint refu
 by default; the tool then re-runs it with `--ignore-restrictions`, because the repair has already
 rewritten the font anyway - the bit itself is left as it was and the log says so. ttfautohint
 writes a `ttfautohint (vX.Y.Z)` note into the font's version string, as it always does.
-When ttfautohint still fails (e.g. "broken table" on a font with lost glyph data), the unhinted
-font is kept and the `hinting` column says `NOT hinted (ttfautohint failed)`.
+ttfautohint also rewrites the `name` table and drops the `(3,0)` Windows-Symbol name records of
+symbol fonts; Windows GDI refuses a font whose only cmap is `(3,0)` without them, so the tool puts
+those records back after hinting. When ttfautohint still fails (e.g. "broken table" on a font
+with lost glyph data), the unhinted font is kept and the `hinting` column says
+`NOT hinted (ttfautohint failed)`.
 
 ## What it does
 

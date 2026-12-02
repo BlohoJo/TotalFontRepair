@@ -184,6 +184,17 @@ def windows_rule_problems(data):
             else:
                 if not any(t.cmap for t in ms):
                     probs.append("Microsoft cmap subtable empty")
+                # GDI wants name records in the same (3,x) encoding as the cmap it will use:
+                # a font whose only Microsoft cmap is the (3,0) symbol table must carry (3,0)
+                # name records (measured on Windows 10: AddFontResourceEx returns 0 otherwise).
+                encs = set(t.platEncID for t in ms)
+                if 0 in encs and not (encs & {1, 10}):
+                    try:
+                        if not any(r.platformID == 3 and r.platEncID == 0 and r.nameID in (1, 4)
+                                   for r in tt["name"].names):
+                            probs.append("symbol font: cmap (3,0) present but no (3,0) name records (GDI rejects this)")
+                    except Exception:  # noqa
+                        pass
             go = set(tt.getGlyphOrder())
             for t in cmap.tables:
                 for c, g in t.cmap.items():
