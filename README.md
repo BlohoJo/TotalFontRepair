@@ -1,4 +1,4 @@
-# total_font_repair
+# Total Font Repair
 
 Exhaustive repair tool for Windows-installable fonts: TrueType (.ttf), OpenType/CFF (.otf),
 collections (.ttc/.otc), Type 1 (.pfb/.pfa with .afm/.pfm companions) and Windows bitmap/vector
