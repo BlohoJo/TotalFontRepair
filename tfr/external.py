@@ -312,7 +312,7 @@ def t1utils_roundtrip(data, out_kind="pfb", timeout=120):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def ttfautohint(data, timeout=300, symbol=False):
+def ttfautohint(data, timeout=300, symbol=False, ignore_restrictions=False):
     exe = find_tool("ttfautohint")
     if not exe:
         return None, "ttfautohint not available"
@@ -325,6 +325,8 @@ def ttfautohint(data, timeout=300, symbol=False):
         cmd = [exe, "--windows-compatibility", "--ttfa-table", "--hinting-range-min=8", "--hinting-range-max=50"]
         if symbol:
             cmd.append("--symbol")
+        if ignore_restrictions:
+            cmd.append("--ignore-restrictions")
         r = subprocess.run(cmd + [src, dst], capture_output=True, timeout=timeout)
         if r.returncode == 0 and os.path.exists(dst):
             with open(dst, "rb") as f:

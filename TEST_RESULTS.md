@@ -218,3 +218,25 @@ produced "Source file is Type 1 - Repaired font files will be Type 1"). Python 3
 compatibility was confirmed by running the folder mode under CPython 3.9.25 (Linux) on a 4-font
 sample (.ttf all-zeros -> Unrecoverable, .fon -> partial, .pfb+.pfm+.afm -> repaired, .otf -> ok),
 matching the 3.11 results; it was not run under 3.9.18 on Windows.
+
+## 2026-12-02 (Windows run #4 by the user, `--autohint`, 4,341 files incl. junk)
+
+Status totals: repaired 2272, ok 12, partial 40, failed 0, unrecoverable 95 (87 zero-byte
+extension-less files, 5 "Read Me" text files, 2 all-zero .ttf, 1 CAB archive), skipped 1922
+(all orphan .afm/.pfm under `misc_junk\`).
+
+Hinting column over the 2,105 TrueType/OTF outputs: good 1421 (kept), none 640 (632 auto-hinted),
+bad 31 (29 re-hinted), n/a 12 (11 CFF, 1 without outlines). The 31 `bad` verdicts were all
+either <25 % of glyphs hinted (27, e.g. 1 of 257) or the render test (4, e.g. AvantGarde-Demi
+90 of 310 renders defective, outline exploding to 129 px at 9 ppem). No `good` font was
+re-hinted. 10 ttfautohint failures: 7 fsType restricted-license refusals, 2 "broken table"
+(Gallary High, Jacofsky - both partial fonts with lost glyph data), 1 "No Unicode character map"
+(Kanji B, (3,0) symbol cmap only).
+
+Fixes made from this run (verified on Linux only, ttfautohint 1.8.3):
+* ttfautohint is retried with `--symbol` on "No Unicode character map" (Kanji B now hinted) and
+  with `--ignore-restrictions` on the fsType refusal (Box, spacejunkXL now hinted; the bit is
+  left unchanged and the log notes it).
+* Orphan .afm/.pfm files were reported as "metrics companion - processed together with its
+  .pfb/.pfa" although no .pfb/.pfa existed; the message now says they are standalone metrics
+  files with no font to repair against, copied to `Skipped\`.

@@ -328,12 +328,32 @@ def _strip_for_rehint(data):
 
 
 def run_ttfautohint(data, rep):
-    """Run ttfautohint on a TrueType font.  Returns (bytes or None, message)."""
+    """Run ttfautohint on a TrueType font.  Returns (bytes or None, message).
+
+    Retries with --symbol when the font has no Latin/Cyrillic/Greek letters (or no Unicode
+    cmap at all - symbol fonts with only a (3,0) subtable), and with --ignore-restrictions when
+    the OS/2 fsType "restricted license embedding" bit is set: ttfautohint refuses such fonts as
+    a courtesy, but the repair has already rewritten the font's tables, so refusing only the
+    hinting step would be pointless.  Both retries are reported in the returned message.
+    """
     if rep.kind in ("ttfautohint", "good", "bad"):
         data = _strip_for_rehint(data)
-    out, msg = external.ttfautohint(data, symbol=False)
-    if out is None and msg and re.search(r"no blue zone|symbol|standard character", msg, re.I):
-        out, msg = external.ttfautohint(data, symbol=True)
+    symbol = False
+    ignore = False
+    notes = []
+    for _ in range(3):
+        out, msg = external.ttfautohint(data, symbol=symbol, ignore_restrictions=ignore)
         if out is not None:
-            msg = "hinted as a symbol font (no Latin/Cyrillic/Greek letters to derive blue zones from)"
-    return out, msg
+            return out, "; ".join(notes)
+        if not msg:
+            break
+        if not symbol and re.search(r"no blue zone|symbol|standard character|Unicode character map", msg, re.I):
+            symbol = True
+            notes.append("hinted as a symbol font (no Latin/Cyrillic/Greek letters or no Unicode cmap to derive blue zones from)")
+            continue
+        if not ignore and re.search(r"fsType", msg):
+            ignore = True
+            notes.append("OS/2 fsType 'restricted license embedding' bit is set - ttfautohint run with --ignore-restrictions (the font is being repaired anyway; the bit itself is left unchanged)")
+            continue
+        break
+    return None, msg

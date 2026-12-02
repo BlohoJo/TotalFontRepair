@@ -114,8 +114,13 @@ if you know a particular font's hinting is poor but not broken, use `--autohint-
 ttfautohint is run with `--windows-compatibility` (so the hinted font also behaves under
 GDI/ClearType), `--ttfa-table` (so a later run recognises the font as already auto-hinted),
 hinting range 8-50 ppem, and falls back to `--symbol` for dingbat/symbol fonts that have no
-Latin, Cyrillic or Greek letters to derive blue zones from. It writes a `ttfautohint (vX.Y.Z)`
-note into the font's version string, as ttfautohint always does.
+Latin, Cyrillic or Greek letters (or no Unicode cmap at all) to derive blue zones from. If the
+font's `OS/2 fsType` "restricted license embedding" bit is set, ttfautohint refuses to touch it
+by default; the tool then re-runs it with `--ignore-restrictions`, because the repair has already
+rewritten the font anyway - the bit itself is left as it was and the log says so. ttfautohint
+writes a `ttfautohint (vX.Y.Z)` note into the font's version string, as it always does.
+When ttfautohint still fails (e.g. "broken table" on a font with lost glyph data), the unhinted
+font is kept and the `hinting` column says `NOT hinted (ttfautohint failed)`.
 
 ## What it does
 
@@ -155,7 +160,11 @@ note into the font's version string, as ttfautohint always does.
    status (`repaired` / `ok` / `partial N of M glyphs` / `failed` / `unrecoverable` / `skipped`),
    methods tried, verification results and every change made. Files that are already valid are
    rewritten with a normalised table directory and reported as `ok`. Outputs that still fail a
-   verifier go to `Failed-verification\`, unrecoverable originals to `Unrecoverable\`.
+   verifier go to `Failed-verification\`, unrecoverable originals to `Unrecoverable\`, and
+   `skipped` files (web/Mac-only formats, and `.afm`/`.pfm` metrics files that have no `.pfb`/`.pfa`
+   of the same name beside them) are copied unchanged to `Skipped\`. Files whose extension is not
+   a font extension (`.zip`, `.txt`, `.exe`...) are ignored entirely; files with **no** extension are
+   examined by content and end up in `Unrecoverable\` when they are not fonts.
 
 See `TEST_RESULTS.md` for the test run over the 2,498-file corpus and which checks ran on
 Linux versus only on Windows.

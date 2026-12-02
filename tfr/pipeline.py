@@ -812,7 +812,8 @@ def repair_file(src_path, out_name, opts, companions=None):
             return res
         if fmt in ("afm", "pfm"):
             res.status = STATUS_SKIPPED
-            res.error = "metrics companion - processed together with its .pfb/.pfa"
+            res.error = ("standalone metrics file - no .pfb/.pfa with the same name was found next to it, so there is no font to "
+                         "repair it against (an .afm/.pfm cannot be installed on its own); copied unchanged to Skipped\\")
             return res
         if fmt == "unknown":
             res.status = STATUS_UNRECOVERABLE

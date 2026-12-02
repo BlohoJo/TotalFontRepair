@@ -297,7 +297,7 @@ def write_reports(dst, rows, src_label):
     lines.append("  partial       - repaired, but some glyphs/resources could not be recovered (see glyph counts)")
     lines.append("  failed        - best-effort output written to Failed-verification\\ but a verifier still rejects it")
     lines.append("  unrecoverable - no usable font structure; original copied to Unrecoverable\\")
-    lines.append("  skipped       - not a Windows-installable format (woff/woff2/eot/dfont); copied to Skipped\\")
+    lines.append("  skipped       - not a Windows-installable format (woff/woff2/eot/dfont), or an .afm/.pfm with no .pfb/.pfa beside it; copied to Skipped\\")
     lines.append("")
     lines.append("Per-file log:")
     for r in sorted(rows, key=lambda r: r["file"]):
