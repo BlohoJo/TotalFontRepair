@@ -11,6 +11,38 @@ t1utils, ttfautohint. 8 worker processes.
 
 
 
+
+## 2026-12-02 (later): --autohint implemented, glyf scanner fixes
+
+* **`--autohint` did nothing before this change.** The flag was parsed and stored but never read
+  by the pipeline - no font was ever auto-hinted by v1-v3. It now exists in three forms
+  (`--autohint-missing`, `--autohint`, `--autohint-all`) driven by a hinting assessment
+  (`tfr/hinting.py`, see README "Hinting and --autohint"). Linux test on a 7-font sample
+  (no-hint / sparse-hint / exploding-hint / three good / one CFF): each mode hinted exactly the
+  classes the README table says; CFF skipped; the ttfautohint output re-assessed as `ttfautohint`
+  and a second pass with `--autohint` kept all of them. Assessment over 400 of the Windows-repaired
+  fonts: 280 good, 109 none, 8 bad, 3 n/a, 12 s total. **Not run on Windows** - the Windows
+  ttfautohint build takes the same options, but please confirm with a run.
+* **Degenerate loca.** `(BAD)Ashby Black (COPY 2).ttf` has a 41 KB glyf table but an all-zero
+  loca; v3 accepted the zero loca as "valid" and shipped a font with 249 empty glyphs labelled
+  `repaired 249/249`. The loca/glyf consistency step now rebuilds loca from a glyf scan whenever
+  the loca covers less than half of a substantial glyf and the scan finds clearly more glyphs.
+  Result: 188 of 249 glyphs recovered (the full printable ASCII range), `partial 188/249`.
+* **Glyf scanner.** Two fixes found while doing that: (1) after a glyph that ends on an odd byte
+  the scanner tried the odd offset first, where random bytes often parse as "0 contours +
+  12288 instruction bytes" and swallow kilobytes - aligned offsets are now tried first and a
+  candidate must be followed by another sane record; (2) zero-filled regions were walked as
+  hundreds of 12-byte empty glyphs - they are now skipped as one gap and counted as lost glyph
+  data. Glyphs padded in because the scan could not find them now count as *lost* (status
+  `partial`), where v3 counted them as kept.
+* **Regression over the full 2,326-font corpus (Linux, Python 3.9):** 2263 repaired, 20 ok,
+  40 partial, 0 failed, 3 unrecoverable. Compared with Windows run #3 file by file, 33 files
+  changed status or glyph counts. For every one of them the number of glyphs with actual outlines
+  in the output is **equal or higher** than before (e.g. AvantGarde-Demi 38 -> 218, Ashby Black
+  0 -> 188, Paisley Two 190 -> 243, Copperplate 201 -> 228, BACKS 101 -> 144, R 27 -> 70); the
+  rest of the differences are the honest accounting (`partial` with the real loss instead of
+  `repaired N/N` for fonts whose glyphs were already empty in v3).
+
 ## Windows 10 run #3 (user-supplied `Repaired` folder, 2026-12-02) - verified clean
 
 Result on Windows 10 22H2 / Python 3.11.9 x64 / FontForge 2025.10.9: **2275 repaired, 17 ok,
@@ -186,3 +218,57 @@ produced "Source file is Type 1 - Repaired font files will be Type 1"). Python 3
 compatibility was confirmed by running the folder mode under CPython 3.9.25 (Linux) on a 4-font
 sample (.ttf all-zeros -> Unrecoverable, .fon -> partial, .pfb+.pfm+.afm -> repaired, .otf -> ok),
 matching the 3.11 results; it was not run under 3.9.18 on Windows.
+
+## 2026-12-02 (Windows run #4 by the user, `--autohint`, 4,341 files incl. junk)
+
+Status totals: repaired 2272, ok 12, partial 40, failed 0, unrecoverable 95 (87 zero-byte
+extension-less files, 5 "Read Me" text files, 2 all-zero .ttf, 1 CAB archive), skipped 1922
+(all orphan .afm/.pfm under `misc_junk\`).
+
+Hinting column over the 2,105 TrueType/OTF outputs: good 1421 (kept), none 640 (632 auto-hinted),
+bad 31 (29 re-hinted), n/a 12 (11 CFF, 1 without outlines). The 31 `bad` verdicts were all
+either <25 % of glyphs hinted (27, e.g. 1 of 257) or the render test (4, e.g. AvantGarde-Demi
+90 of 310 renders defective, outline exploding to 129 px at 9 ppem). No `good` font was
+re-hinted. 10 ttfautohint failures: 7 fsType restricted-license refusals, 2 "broken table"
+(Gallary High, Jacofsky - both partial fonts with lost glyph data), 1 "No Unicode character map"
+(Kanji B, (3,0) symbol cmap only).
+
+Fixes made from this run (verified on Linux only, ttfautohint 1.8.3):
+* ttfautohint is retried with `--symbol` on "No Unicode character map" (Kanji B now hinted) and
+  with `--ignore-restrictions` on the fsType refusal (Box, spacejunkXL now hinted; the bit is
+  left unchanged and the log notes it).
+* Orphan .afm/.pfm files were reported as "metrics companion - processed together with its
+  .pfb/.pfa" although no .pfb/.pfa existed; the message now says they are standalone metrics
+  files with no font to repair against, copied to `Skipped\`.
+
+## 2026-12-02 (Windows run #5 by the user, same 4,341 files, code at 2df4254)
+
+Identical status totals to run #4. Hinting: 636 auto-hinted (no hinting), 31 re-hinted
+(defective), 1421 kept. The fsType retry worked on all 7 fonts (Box, spacejunkXL, ALd3D Skew,
+American Donuts, IRENE Bold, Lumpy1, Legacy Regular); the `--symbol` retry ran on Kanji B.
+Remaining failures: Gallary High and Jacofsky ("broken table", expected), plus two new
+`NOT hinted (ttfautohint output failed verification)` - Kanji B and Legacy Regular, rejected
+by `AddFontResourceEx`.
+
+Root cause (reproduced on Linux by diffing the font before/after ttfautohint): both fonts have
+only a (3,0) symbol cmap; ttfautohint rebuilds the name table and drops the (3,0) name records,
+keeping just (3,1). GDI requires (3,0) name records for a (3,0)-cmap font. All 7 (3,0)-only
+fonts in the corpus would hit this whenever ttfautohint runs on them.
+
+Fix: `hinting._restore_name_records` puts back every (platform, encoding, language, nameID)
+record that existed before ttfautohint and is missing afterwards (text taken from ttfautohint's
+rewrite of the same nameID where it exists, so the version string stays consistent), and
+`validate.check_windows_rules` now flags "(3,0) cmap without (3,0) name records" so the Linux
+run fails the same way GDI does. Verified on Linux: Kanji B and Legacy Regular now hint and
+pass WinRules; the 7-font and 5-font samples behave as before. Not yet run on Windows.
+
+## 2026-12-02 (Windows run #6 by the user, same 4,341 files, code at 8fd4470)
+
+Status totals unchanged (2272 / 12 / 40 / 0 / 95 / 1922). Hinting: 638 auto-hinted (no
+hinting), 31 re-hinted, 1421 kept, 2 `NOT hinted (ttfautohint failed)` (Gallary High, Jacofsky -
+"broken table", expected). Kanji B and Legacy Regular are now auto-hinted: ttfautohint's output
+had 8 / 7 name records restored, and both pass WinGDI and WinGDI+ on Windows 10 (TTFA, fpgm,
+prep and per-glyph instructions confirmed in the delivered files). No
+`ttfautohint output failed verification` rows remain. The only two verification FAIL rows are the
+long-standing partials (eRCos) aosl - empty cmap, Celebration Text Fancy.fon - truncated
+resources), unchanged.

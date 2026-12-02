@@ -53,8 +53,77 @@ collections (.ttc/.otc), Type 1 (.pfb/.pfa with .afm/.pfm companions) and Window
         the detected type you get e.g. "Source file is Type 1 - Repaired font files will be Type 1"
         and the correct extension is used.
 
-Options: `--jobs N` (parallel workers, default min(8, CPUs)), `--no-fontforge`, `--no-ots`,
-`--strip-hints`, `--autohint`, `--keep-long-fontnames`, `--install-tools`, `--no-pip-install`, `--proceed-without-tools`, `-v`.
+### Options
+
+| Option | What it does |
+|--------|--------------|
+| `--jobs N` | Number of fonts repaired in parallel in folder mode (default: min(8, CPU cores)). |
+| `-v`, `--verbose` | Show the full list of repair notes for **every** file on the console. Without it the console shows one line per file (status, format, glyph count, name) and prints the notes only for files that ended up `partial`, `failed`, `unrecoverable` or `skipped`. The notes are always written to `repair_log.txt` and `repair_report.csv` regardless of `-v`. |
+| `--autohint` | Auto-hint TrueType fonts that have **no** hinting or **defective** hinting (see [Hinting](#hinting-and---autohint) below). Fonts whose existing hinting passes the checks are left alone. Needs ttfautohint. |
+| `--autohint-missing` | Auto-hint **only** TrueType fonts that have no hinting at all. Existing hinting, good or bad, is never touched. |
+| `--autohint-all` | Throw away the existing hinting of **every** TrueType font and replace it with ttfautohint output. |
+| `--strip-hints` | Remove TrueType hinting from every font (no re-hinting unless an `--autohint` option is also given). |
+| `--keep-long-fontnames` | Do not shorten Type 1 PostScript names longer than 31 characters (Windows will then refuse to install those fonts). |
+| `--no-fontforge`, `--no-ots` | Skip FontForge / the OTS sanitizer as repair steps and verifiers. |
+| `--install-tools` | Download portable Windows builds of t1utils and ttfautohint into `tools\` next to the script. |
+| `--no-pip-install` | Do not `pip install` missing Python packages automatically. |
+| `--proceed-without-tools` | Run even if FontForge is missing (reduced capability). |
+
+## Hinting and `--autohint`
+
+**Hinting** is the set of tiny programs inside a TrueType font that nudge outlines onto the pixel
+grid at small sizes so text stays crisp. Only TrueType-outline fonts (`.ttf`, TrueType-flavoured
+`.ttc`) carry this kind of hinting; `.otf` (CFF) and Type 1 fonts use a different, declarative
+kind that ttfautohint cannot produce, so the `--autohint` options never touch them, nor variable
+fonts or collections (ttfautohint does not support those).
+
+Without any `--autohint` option the tool **keeps whatever hinting the font has**, and only removes
+it when the hint programs are so damaged that FreeType cannot execute them (that font is then
+left unhinted and marked `gasp` smoothing-only, which renders fine on Windows 7+).
+
+With an `--autohint` option, every repaired and verified TrueType font is first **assessed**:
+
+| Class | Meaning | How it is detected |
+|-------|---------|--------------------|
+| `none` | no hinting | no glyph contains instructions |
+| `ttfautohint` | already auto-hinted by ttfautohint | `TTFA` table or ttfautohint version string present |
+| `bad` | hinting exists but is demonstrably defective | less than 25 % of the outline glyphs are hinted, **or** a render test (sample of ~100 glyphs at 9, 11, 13, 16 and 20 ppem, hinted vs. unhinted with FreeType's TrueType interpreter) shows more than 5 % of the renders with a glyph that vanishes, explodes, collapses, drifts by several pixels or whose advance width is thrown off |
+| `good` | hinting exists and no defect was found | everything else |
+| `n/a` | cannot be auto-hinted | CFF outlines, variable font, collection |
+
+Then:
+
+| | `none` | `bad` | `good` | `ttfautohint` | `n/a` |
+|---|---|---|---|---|---|
+| `--autohint-missing` | hint | keep | keep | keep | keep |
+| `--autohint` | hint | **re-hint** | keep | keep | keep |
+| `--autohint-all` | hint | re-hint | **re-hint** | re-hint | keep |
+
+The ttfautohint result must pass the same verification suite as any other repair, and is assessed
+again itself; if either fails, the previous (unhinted or originally hinted) font is kept and the
+reason is logged. The assessment and the action taken are written to the new `hinting` column of
+`repair_report.csv`, e.g. `bad (only 15 of 94 outline glyphs are hinted (16%)) -> auto-hinted
+(defective hinting)`.
+
+**Be honest about what "good" means here.** The check can prove hinting is *broken*; it cannot
+prove it is *well made*. A font classed `good` has complete hinting that does not visibly damage
+glyphs at text sizes - that is all. Carefully hand-hinted fonts (system fonts, professional
+foundry releases) are in that class and are the reason the default `--autohint` leaves it alone;
+if you know a particular font's hinting is poor but not broken, use `--autohint-all` on it.
+
+ttfautohint is run with `--windows-compatibility` (so the hinted font also behaves under
+GDI/ClearType), `--ttfa-table` (so a later run recognises the font as already auto-hinted),
+hinting range 8-50 ppem, and falls back to `--symbol` for dingbat/symbol fonts that have no
+Latin, Cyrillic or Greek letters (or no Unicode cmap at all) to derive blue zones from. If the
+font's `OS/2 fsType` "restricted license embedding" bit is set, ttfautohint refuses to touch it
+by default; the tool then re-runs it with `--ignore-restrictions`, because the repair has already
+rewritten the font anyway - the bit itself is left as it was and the log says so. ttfautohint
+writes a `ttfautohint (vX.Y.Z)` note into the font's version string, as it always does.
+ttfautohint also rewrites the `name` table and drops the `(3,0)` Windows-Symbol name records of
+symbol fonts; Windows GDI refuses a font whose only cmap is `(3,0)` without them, so the tool puts
+those records back after hinting. When ttfautohint still fails (e.g. "broken table" on a font
+with lost glyph data), the unhinted font is kept and the `hinting` column says
+`NOT hinted (ttfautohint failed)`.
 
 ## What it does
 
@@ -65,9 +134,10 @@ Options: `--jobs N` (parallel workers, default min(8, CPUs)), `--no-fontforge`, 
 3. **Repair with escalation** until all verifiers pass:
    * sfnt: table directory recovery (scan for tables when the directory is garbage), checksum and
      alignment fix, head/maxp/hhea/hmtx/OS/2/name/cmap/post/kern repair, loca rebuilt from a glyf
-     scan with resync after damaged regions, per-glyph validation (bad glyphs blanked, not the
+     scan with resync after damaged regions (also when loca is all zeros / covers only a fraction of
+     glyf; zero-filled regions are counted as lost glyphs, not as hundreds of empty ones), per-glyph validation (bad glyphs blanked, not the
      whole font dropped), cmap rebuilt from post/AGL names, layout tables pruned of bad glyph IDs,
-     hinting kept unless FreeType cannot load it hinted, CFF check; then fontTools full recompile,
+     hinting kept unless FreeType cannot load it hinted (optionally re-hinted with ttfautohint, see above), CFF check; then fontTools full recompile,
      OTS-sanitised output, FontForge regenerate (same format), and finally a glyph-by-glyph rebuild
      (FontBuilder). TTC/OTC are split, repaired per sub-font and re-joined (shared tables kept).
    * Type 1: PFB segment header repair / PFA->PFB segment rebuild, eexec re-sync and re-encryption,
@@ -93,7 +163,11 @@ Options: `--jobs N` (parallel workers, default min(8, CPUs)), `--no-fontforge`, 
    status (`repaired` / `ok` / `partial N of M glyphs` / `failed` / `unrecoverable` / `skipped`),
    methods tried, verification results and every change made. Files that are already valid are
    rewritten with a normalised table directory and reported as `ok`. Outputs that still fail a
-   verifier go to `Failed-verification\`, unrecoverable originals to `Unrecoverable\`.
+   verifier go to `Failed-verification\`, unrecoverable originals to `Unrecoverable\`, and
+   `skipped` files (web/Mac-only formats, and `.afm`/`.pfm` metrics files that have no `.pfb`/`.pfa`
+   of the same name beside them) are copied unchanged to `Skipped\`. Files whose extension is not
+   a font extension (`.zip`, `.txt`, `.exe`...) are ignored entirely; files with **no** extension are
+   examined by content and end up in `Unrecoverable\` when they are not fonts.
 
 See `TEST_RESULTS.md` for the test run over the 2,498-file corpus and which checks ran on
 Linux versus only on Windows.
