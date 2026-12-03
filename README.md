@@ -68,6 +68,16 @@ collections (.ttc/.otc), Type 1 (.pfb/.pfa with .afm/.pfm companions) and Window
 | `--install-tools` | Download portable Windows builds of t1utils and ttfautohint into `tools\` next to the script. |
 | `--no-pip-install` | Do not `pip install` missing Python packages automatically. |
 | `--proceed-without-tools` | Run even if FontForge is missing (reduced capability). |
+| `--sort-s` | After repair, sort output files into subdirectories by **status** (`repaired/`, `ok/`, `partial/`, `failed/`, `unrecoverable/`, `skipped/`). Folders with no files are not created. |
+| `--sort-t` | Sort output files by **font type** (`TrueType/`, `OpenType/`, `TrueType_Collection/`, `OpenType_Collection/`, `Type_1/`, `Raster/`). |
+| `--sort-st` | Two-tier sort: **status first**, then font type (e.g. `repaired/TrueType/`, `partial/Type_1/`). |
+| `--sort-ts` | Two-tier sort: **font type first**, then status (e.g. `TrueType/repaired/`, `Type_1/partial/`). |
+
+The four `--sort-*` options are mutually exclusive.  When none is given the output layout is
+unchanged from previous versions (all repaired/ok/partial fonts in the root of the destination,
+failed fonts in `Failed-verification\`, unrecoverable in `Unrecoverable\`, skipped in
+`Skipped\`).  Sorting runs after the repair is complete and all reports (`repair_report.csv`,
+`repair_log.txt`) have been written, so the reports always stay in the destination root.
 
 ## Hinting and `--autohint`
 
