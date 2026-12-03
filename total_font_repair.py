@@ -113,7 +113,7 @@ FORMAT_LABEL = {"ttf": "TrueType", "otf": "OpenType (CFF)", "ttc": "TrueType/Ope
 FORMAT_EXT = {"ttf": ".ttf", "otf": ".otf", "ttc": ".ttc", "pfb": ".pfb", "pfa": ".pfa", "fon": ".fon", "fnt": ".fnt"}
 
 
-# mapping from internal format key to user-visible type folder name for --sort-t/st/ts
+# mapping from internal format key to user-visible type folder name for --sort-st/ts
 FORMAT_TO_TYPE = {
     "ttf": "TrueType", "otf": "OpenType",
     "ttc": "TrueType_Collection",   # may be refined to OpenType_Collection per file
@@ -121,8 +121,8 @@ FORMAT_TO_TYPE = {
     "fon": "Raster", "fnt": "Raster",
     # formats below reach sorting only as skipped/unrecoverable originals
     "afm": "Type_1", "pfm": "Type_1",
-    "woff": "TrueType", "woff2": "TrueType", "eot": "TrueType", "dfont": "TrueType",
-    "unknown": "TrueType",  # fallback
+    "woff": "Web_Font", "woff2": "Web_Font", "eot": "Web_Font", "dfont": "Mac_dfont",
+    "unknown": "Unknown",   # no recognisable font structure or extension (e.g. zero-byte files)
 }
 
 
@@ -153,7 +153,7 @@ def _font_type_for_row(row):
         except Exception:
             pass
         return "TrueType_Collection"
-    return FORMAT_TO_TYPE.get(fmt, "TrueType")
+    return FORMAT_TO_TYPE.get(fmt, "Unknown")
 
 
 
@@ -237,93 +237,111 @@ def write_outputs(dest_root, row, files, src_path, unrecoverable_dir="Unrecovera
 def sort_outputs(dst, rows, mode):
     """Re-arrange the output tree under *dst* according to *mode*.
 
-    mode is one of: "s" (by status), "t" (by type), "st" (status/type),
-    "ts" (type/status).  Moves every file that was written by write_outputs
-    into the new hierarchy, then removes empty directories left behind.
-    Only creates folders that end up non-empty.
+    mode is one of: "s" (by status), "st" (status/type), "ts" (type/status).
+    Every file written by write_outputs is moved into the new hierarchy; the
+    old folders (Unrecoverable\, Skipped\, Failed-verification\, source
+    sub-folders) are removed once empty.  Only folders that end up non-empty
+    are created.
+
+    The files are first collected in a staging folder and the old tree is
+    pruned before the staging folder is renamed into place.  This matters on
+    Windows, where the file system is case-insensitive: creating "skipped\"
+    while the pre-sort "Skipped\" still exists would silently reuse the old
+    folder (and its capitalisation), and a source sub-folder called "raster\"
+    would swallow the "Raster\" type folder the same way.
     """
     import shutil
-
-    # --- build (old_dir, filename) -> new_relative_dir mapping ---------------
-    moves = []  # (src_abs, dst_abs)
+    layout = {"s": "status", "st": "status/type", "ts": "type/status"}[mode]
+    stage = os.path.join(dst, "__sorting__")
+    if os.path.exists(stage):
+        shutil.rmtree(stage)
+    moved = 0
     for row in rows:
         status = row["status"]
         ftype = _font_type_for_row(row)
-
-        # figure out where write_outputs placed the file(s)
         rel_dir = row["rel_dir"]
         if status in ("unrecoverable", "skipped"):
             old_sub = os.path.join("Unrecoverable" if status != "skipped" else "Skipped", rel_dir)
-            # the original source file was copied here
-            fname = os.path.basename(row["file"])
-            old_path = os.path.join(dst, old_sub, fname)
-            if not os.path.isfile(old_path):
-                continue
-            new_sub = _sort_subdir(mode, status, ftype)
-            new_path = os.path.join(dst, new_sub, fname)
-            moves.append((old_path, new_path))
+            names = [os.path.basename(row["file"])]
         elif status == "failed":
             old_sub = os.path.join("Failed-verification", rel_dir)
-            for out_entry in row.get("outputs", "").split("; "):
-                out_entry = out_entry.strip()
-                if not out_entry:
-                    continue
-                old_path = os.path.join(dst, old_sub, out_entry)
-                if not os.path.isfile(old_path):
-                    continue
-                new_sub = _sort_subdir(mode, status, ftype)
-                new_path = os.path.join(dst, new_sub, out_entry)
-                moves.append((old_path, new_path))
+            names = [n.strip() for n in row.get("outputs", "").split("; ") if n.strip()]
         else:
-            # repaired / ok / partial — files in rel_dir under dst
             old_sub = rel_dir
-            for out_entry in row.get("outputs", "").split("; "):
-                out_entry = out_entry.strip()
-                if not out_entry:
-                    continue
-                old_path = os.path.join(dst, old_sub, out_entry)
-                if not os.path.isfile(old_path):
-                    continue
-                new_sub = _sort_subdir(mode, status, ftype)
-                new_path = os.path.join(dst, new_sub, out_entry)
-                moves.append((old_path, new_path))
+            names = [n.strip() for n in row.get("outputs", "").split("; ") if n.strip()]
+        new_dir = os.path.join(stage, _sort_subdir(mode, status, ftype))
+        for name in names:
+            old_path = os.path.join(dst, old_sub, name)
+            if not os.path.isfile(old_path):
+                continue
+            os.makedirs(new_dir, exist_ok=True)
+            final = os.path.join(new_dir, name)
+            if os.path.exists(final):       # same file name from two source sub-folders
+                base, ext = os.path.splitext(final)
+                c = 2
+                while os.path.exists(final):
+                    final = "%s (%d)%s" % (base, c, ext)
+                    c += 1
+            shutil.move(old_path, final)
+            moved += 1
+    # prune the old tree (everything except the staging folder and the reports)
+    for entry in os.listdir(dst):
+        p = os.path.join(dst, entry)
+        if p != stage and os.path.isdir(p):
+            _remove_empty_dirs(p)
+    # rename the staged top-level folders into place
+    for entry in sorted(os.listdir(stage)):
+        src_p = os.path.join(stage, entry)
+        dst_p = os.path.join(dst, entry)
+        if os.path.exists(dst_p):           # left-over non-empty folder of the same name: merge
+            _merge_tree(src_p, dst_p)
+        else:
+            os.rename(src_p, dst_p)
+    shutil.rmtree(stage, ignore_errors=True)
+    print("Sorted %d files into %s layout" % (moved, layout))
 
-    # --- execute moves -------------------------------------------------------
-    moved = 0
-    for src_abs, dst_abs in moves:
-        if os.path.normpath(src_abs) == os.path.normpath(dst_abs):
-            continue
-        os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
-        # handle name collisions by appending a counter
-        final = dst_abs
-        if os.path.exists(final):
-            base, ext = os.path.splitext(final)
-            c = 2
-            while os.path.exists(final):
-                final = "%s (%d)%s" % (base, c, ext)
-                c += 1
-        shutil.move(src_abs, final)
-        moved += 1
 
-    # --- remove empty directories left behind --------------------------------
-    for dirpath, dirnames, filenames in os.walk(dst, topdown=False):
-        if dirpath == dst:
-            continue
-        if not filenames and not dirnames:
-            try:
-                os.rmdir(dirpath)
-            except OSError:
-                pass
+def _remove_empty_dirs(path):
+    """Remove *path* if it (recursively) contains no files.  Returns True if removed."""
+    try:
+        entries = os.listdir(path)
+    except OSError:
+        return False
+    for e in entries:
+        p = os.path.join(path, e)
+        if os.path.isdir(p):
+            _remove_empty_dirs(p)
+    try:
+        if not os.listdir(path):
+            os.rmdir(path)
+            return True
+    except OSError:
+        pass
+    return False
 
-    print("Sorted %d files into %s layout" % (moved, {"s": "status", "t": "type", "st": "status/type", "ts": "type/status"}[mode]))
+
+def _merge_tree(src_dir, dst_dir):
+    import shutil
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        tgt = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+        os.makedirs(tgt, exist_ok=True)
+        for f in files:
+            final = os.path.join(tgt, f)
+            if os.path.exists(final):
+                base, ext = os.path.splitext(final)
+                c = 2
+                while os.path.exists(final):
+                    final = "%s (%d)%s" % (base, c, ext)
+                    c += 1
+            shutil.move(os.path.join(root, f), final)
+    shutil.rmtree(src_dir, ignore_errors=True)
 
 
 def _sort_subdir(mode, status, ftype):
     """Return the relative subdirectory for a given sort mode."""
     if mode == "s":
         return status
-    elif mode == "t":
-        return ftype
     elif mode == "st":
         return os.path.join(status, ftype)
     elif mode == "ts":
@@ -510,7 +528,8 @@ def run_single(src, dst, args, opt_dict):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
     ap.add_argument("source", nargs="?", help="font file or folder")
     ap.add_argument("destination", nargs="?", help="destination folder (folder mode) or file name (file mode)")
     ap.add_argument("--proceed-without-tools", action="store_true", help="run even if required external tools (FontForge) are missing")
@@ -534,10 +553,8 @@ def main(argv=None):
     sg = ap.add_mutually_exclusive_group()
     sg.add_argument("--sort-s", action="store_const", const="s", dest="sort_mode", default=None,
                     help="sort output by status (repaired/ok/partial/failed/unrecoverable/skipped)")
-    sg.add_argument("--sort-t", action="store_const", const="t", dest="sort_mode",
-                    help="sort output by font type (TrueType/OpenType/TrueType_Collection/OpenType_Collection/Type_1/Raster)")
     sg.add_argument("--sort-st", action="store_const", const="st", dest="sort_mode",
-                    help="sort output by status, then font type (two-tier)")
+                    help="sort output by status, then font type (TrueType/OpenType/TrueType_Collection/OpenType_Collection/Type_1/Raster)")
     sg.add_argument("--sort-ts", action="store_const", const="ts", dest="sort_mode",
                     help="sort output by font type, then status (two-tier)")
     ap.add_argument("--verbose", "-v", action="store_true",

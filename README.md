@@ -68,16 +68,23 @@ collections (.ttc/.otc), Type 1 (.pfb/.pfa with .afm/.pfm companions) and Window
 | `--install-tools` | Download portable Windows builds of t1utils and ttfautohint into `tools\` next to the script. |
 | `--no-pip-install` | Do not `pip install` missing Python packages automatically. |
 | `--proceed-without-tools` | Run even if FontForge is missing (reduced capability). |
-| `--sort-s` | After repair, sort output files into subdirectories by **status** (`repaired/`, `ok/`, `partial/`, `failed/`, `unrecoverable/`, `skipped/`). Folders with no files are not created. |
-| `--sort-t` | Sort output files by **font type** (`TrueType/`, `OpenType/`, `TrueType_Collection/`, `OpenType_Collection/`, `Type_1/`, `Raster/`). |
-| `--sort-st` | Two-tier sort: **status first**, then font type (e.g. `repaired/TrueType/`, `partial/Type_1/`). |
-| `--sort-ts` | Two-tier sort: **font type first**, then status (e.g. `TrueType/repaired/`, `Type_1/partial/`). |
+| `--sort-s` | After repair, sort the output into sub-folders by **status**: `repaired\`, `ok\`, `partial\`, `failed\`, `unrecoverable\`, `skipped\`. |
+| `--sort-st` | Two-tier sort: **status first, then font type** (e.g. `repaired\TrueType\`, `partial\Type_1\`, `skipped\Type_1\`). |
+| `--sort-ts` | Two-tier sort: **font type first, then status** (e.g. `TrueType\repaired\`, `Type_1\skipped\`). |
 
-The four `--sort-*` options are mutually exclusive.  When none is given the output layout is
-unchanged from previous versions (all repaired/ok/partial fonts in the root of the destination,
-failed fonts in `Failed-verification\`, unrecoverable in `Unrecoverable\`, skipped in
-`Skipped\`).  Sorting runs after the repair is complete and all reports (`repair_report.csv`,
-`repair_log.txt`) have been written, so the reports always stay in the destination root.
+The three `--sort-*` options are mutually exclusive. Type folders are `TrueType`, `OpenType`,
+`TrueType_Collection`, `OpenType_Collection` (a `.ttc`/`.otc` is classified by looking at the
+fonts inside it), `Type_1` (`.pfb`/`.pfa` and their `.afm`/`.pfm`) and `Raster` (`.fon`/`.fnt`).
+Files that cannot be classified land in `Unknown` (no recognisable font structure or extension,
+e.g. zero-byte files), `Web_Font` (`.woff`/`.woff2`/`.eot`) or `Mac_dfont`; these only occur
+under `unrecoverable`/`skipped`. **Folders that would be empty are never created.**
+
+Without a `--sort-*` option the output layout is unchanged: repaired/ok/partial fonts mirror the
+source folder structure under the destination, failed fonts go to `Failed-verification\`,
+unrecoverable to `Unrecoverable\`, skipped to `Skipped\`. Sorting runs after the repair and
+after the reports are written, so `repair_report.csv` and `repair_log.txt` always stay in the
+destination root and the source sub-folder structure is flattened into the sort folders (a file
+name that occurs in two source sub-folders gets a ` (2)` suffix).
 
 ## Hinting and `--autohint`
 

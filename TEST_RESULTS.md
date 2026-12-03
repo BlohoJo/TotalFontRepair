@@ -272,3 +272,23 @@ prep and per-glyph instructions confirmed in the delivered files). No
 `ttfautohint output failed verification` rows remain. The only two verification FAIL rows are the
 long-standing partials (eRCos) aosl - empty cmap, Celebration Text Fancy.fon - truncated
 resources), unchanged.
+
+## 2026-12-02 (Windows sort tests by the user, 4,204 files, code at 05d0079)
+
+`--sort-s`, `--sort-st`, `--sort-t`, `--sort-ts` and a run without sorting, each over the same
+source. File counts per status/type folder matched `repair_report.csv` exactly in every layout
+(4,638 output files including Type 1 companions; nothing lost or misplaced). Three defects:
+
+1. Case collision on NTFS: `skipped\` came out as `Skipped\` (pre-sort folder of that name
+   still existed) and `Raster\` as `raster\` (source sub-folder of that name). `os.makedirs`
+   is a no-op on a case-insensitive file system, so files were moved into the old-case folder.
+2. An empty `Skipped\` was left behind by `--sort-t`/`--sort-ts`: `os.walk(topdown=False)`
+   returns a stale sub-folder list, so a parent emptied by the walk itself was not removed.
+3. `--sort-t` was accepted even after removal, as an argparse prefix abbreviation of `--sort-ts`.
+
+Fixes (commit after 05d0079): the sorted tree is built in a staging folder, the old tree is
+pruned with a real recursive emptiness check, then the staging folders are renamed into place
+with their exact names; `--sort-t` removed and `allow_abbrev=False`; unknown-format files go to
+`Unknown` instead of `TrueType`. Verified on Linux only (a source with `raster\`/`type1\`
+sub-folders, an orphan .pfm and a zero-byte file, all three modes plus no-sort). The
+case-insensitive behaviour itself cannot be reproduced on Linux - needs a Windows re-run.
