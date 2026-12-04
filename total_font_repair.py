@@ -113,6 +113,50 @@ FORMAT_LABEL = {"ttf": "TrueType", "otf": "OpenType (CFF)", "ttc": "TrueType/Ope
 FORMAT_EXT = {"ttf": ".ttf", "otf": ".otf", "ttc": ".ttc", "pfb": ".pfb", "pfa": ".pfa", "fon": ".fon", "fnt": ".fnt"}
 
 
+# mapping from internal format key to user-visible type folder name for --sort-st/ts
+FORMAT_TO_TYPE = {
+    "ttf": "TrueType", "otf": "OpenType",
+    "ttc": "TrueType_Collection",   # may be refined to OpenType_Collection per file
+    "pfb": "Type_1", "pfa": "Type_1",
+    "fon": "Raster", "fnt": "Raster",
+    # formats below reach sorting only as skipped/unrecoverable originals
+    "afm": "Type_1", "pfm": "Type_1",
+    "woff": "Web_Font", "woff2": "Web_Font", "eot": "Web_Font", "dfont": "Mac_dfont",
+    "unknown": "Unknown",   # no recognisable font structure or extension (e.g. zero-byte files)
+}
+
+
+def _font_type_for_row(row):
+    """Return the type-folder name for a result row."""
+    fmt = row["format"]
+    if fmt == "ttc":
+        # Distinguish TrueType vs OpenType collection by checking the original file
+        # for CFF/CFF2 tables.  The outputs field lists what was written; if the file
+        # extension is .otc we know it is OpenType.
+        out = row.get("outputs", "")
+        if ".otc" in out.lower():
+            return "OpenType_Collection"
+        # Try to peek at the source file for OTTO signatures inside the TTC
+        try:
+            with open(row["file"], "rb") as f:
+                head = f.read(64)
+            # TTC header: numFonts at offset 8 (uint32 BE), then offset table
+            import struct
+            n = struct.unpack_from(">I", head, 8)[0]
+            for i in range(min(n, 16)):
+                off = struct.unpack_from(">I", head, 12 + 4 * i)[0]
+                with open(row["file"], "rb") as f:
+                    f.seek(off)
+                    tag = f.read(4)
+                if tag == b"OTTO":
+                    return "OpenType_Collection"
+        except Exception:
+            pass
+        return "TrueType_Collection"
+    return FORMAT_TO_TYPE.get(fmt, "Unknown")
+
+
+
 def collect_companions(src_path):
     base = os.path.splitext(src_path)[0]
     comp = {}
@@ -189,6 +233,121 @@ def write_outputs(dest_root, row, files, src_path, unrecoverable_dir="Unrecovera
 # --------------------------------------------------------------------------
 # modes
 # --------------------------------------------------------------------------
+
+def sort_outputs(dst, rows, mode):
+    """Re-arrange the output tree under *dst* according to *mode*.
+
+    mode is one of: "s" (by status), "st" (status/type), "ts" (type/status).
+    Every file written by write_outputs is moved into the new hierarchy; the
+    old folders (Unrecoverable\, Skipped\, Failed-verification\, source
+    sub-folders) are removed once empty.  Only folders that end up non-empty
+    are created.
+
+    The files are first collected in a staging folder and the old tree is
+    pruned before the staging folder is renamed into place.  This matters on
+    Windows, where the file system is case-insensitive: creating "skipped\"
+    while the pre-sort "Skipped\" still exists would silently reuse the old
+    folder (and its capitalisation), and a source sub-folder called "raster\"
+    would swallow the "Raster\" type folder the same way.
+    """
+    import shutil
+    layout = {"s": "status", "st": "status/type", "ts": "type/status"}[mode]
+    stage = os.path.join(dst, "__sorting__")
+    if os.path.exists(stage):
+        shutil.rmtree(stage)
+    moved = 0
+    for row in rows:
+        status = row["status"]
+        ftype = _font_type_for_row(row)
+        rel_dir = row["rel_dir"]
+        if status in ("unrecoverable", "skipped"):
+            old_sub = os.path.join("Unrecoverable" if status != "skipped" else "Skipped", rel_dir)
+            names = [os.path.basename(row["file"])]
+        elif status == "failed":
+            old_sub = os.path.join("Failed-verification", rel_dir)
+            names = [n.strip() for n in row.get("outputs", "").split("; ") if n.strip()]
+        else:
+            old_sub = rel_dir
+            names = [n.strip() for n in row.get("outputs", "").split("; ") if n.strip()]
+        new_dir = os.path.join(stage, _sort_subdir(mode, status, ftype))
+        for name in names:
+            old_path = os.path.join(dst, old_sub, name)
+            if not os.path.isfile(old_path):
+                continue
+            os.makedirs(new_dir, exist_ok=True)
+            final = os.path.join(new_dir, name)
+            if os.path.exists(final):       # same file name from two source sub-folders
+                base, ext = os.path.splitext(final)
+                c = 2
+                while os.path.exists(final):
+                    final = "%s (%d)%s" % (base, c, ext)
+                    c += 1
+            shutil.move(old_path, final)
+            moved += 1
+    # prune the old tree (everything except the staging folder and the reports)
+    for entry in os.listdir(dst):
+        p = os.path.join(dst, entry)
+        if p != stage and os.path.isdir(p):
+            _remove_empty_dirs(p)
+    # rename the staged top-level folders into place
+    for entry in sorted(os.listdir(stage)):
+        src_p = os.path.join(stage, entry)
+        dst_p = os.path.join(dst, entry)
+        if os.path.exists(dst_p):           # left-over non-empty folder of the same name: merge
+            _merge_tree(src_p, dst_p)
+        else:
+            os.rename(src_p, dst_p)
+    shutil.rmtree(stage, ignore_errors=True)
+    print("Sorted %d files into %s layout" % (moved, layout))
+
+
+def _remove_empty_dirs(path):
+    """Remove *path* if it (recursively) contains no files.  Returns True if removed."""
+    try:
+        entries = os.listdir(path)
+    except OSError:
+        return False
+    for e in entries:
+        p = os.path.join(path, e)
+        if os.path.isdir(p):
+            _remove_empty_dirs(p)
+    try:
+        if not os.listdir(path):
+            os.rmdir(path)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _merge_tree(src_dir, dst_dir):
+    import shutil
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        tgt = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+        os.makedirs(tgt, exist_ok=True)
+        for f in files:
+            final = os.path.join(tgt, f)
+            if os.path.exists(final):
+                base, ext = os.path.splitext(final)
+                c = 2
+                while os.path.exists(final):
+                    final = "%s (%d)%s" % (base, c, ext)
+                    c += 1
+            shutil.move(os.path.join(root, f), final)
+    shutil.rmtree(src_dir, ignore_errors=True)
+
+
+def _sort_subdir(mode, status, ftype):
+    """Return the relative subdirectory for a given sort mode."""
+    if mode == "s":
+        return status
+    elif mode == "st":
+        return os.path.join(status, ftype)
+    elif mode == "ts":
+        return os.path.join(ftype, status)
+    return ""
+
 def run_folder(src, dst, args, opt_dict):
     src = os.path.abspath(src)
     if dst is None:
@@ -219,6 +378,8 @@ def run_folder(src, dst, args, opt_dict):
     print("Fonts found: %d" % len(jobs))
     rows = process_jobs(jobs, dst, args, opt_dict)
     write_reports(dst, rows, src)
+    if args.sort_mode:
+        sort_outputs(dst, rows, args.sort_mode)
     return dst
 
 
@@ -367,7 +528,8 @@ def run_single(src, dst, args, opt_dict):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 allow_abbrev=False)
     ap.add_argument("source", nargs="?", help="font file or folder")
     ap.add_argument("destination", nargs="?", help="destination folder (folder mode) or file name (file mode)")
     ap.add_argument("--proceed-without-tools", action="store_true", help="run even if required external tools (FontForge) are missing")
@@ -388,6 +550,13 @@ def main(argv=None):
                     help="do not shorten Type 1 /FontName values longer than 31 characters (Windows will refuse to install such fonts)")
     ap.add_argument("--install-tools", action="store_true",
                     help="download portable Windows builds of the optional tools (t1utils, ttfautohint) into the tools\\ folder next to this script")
+    sg = ap.add_mutually_exclusive_group()
+    sg.add_argument("--sort-s", action="store_const", const="s", dest="sort_mode", default=None,
+                    help="sort output by status (repaired/ok/partial/failed/unrecoverable/skipped)")
+    sg.add_argument("--sort-st", action="store_const", const="st", dest="sort_mode",
+                    help="sort output by status, then font type (TrueType/OpenType/TrueType_Collection/OpenType_Collection/Type_1/Raster)")
+    sg.add_argument("--sort-ts", action="store_const", const="ts", dest="sort_mode",
+                    help="sort output by font type, then status (two-tier)")
     ap.add_argument("--verbose", "-v", action="store_true",
                     help="print the repair notes for every file on the console (by default only partial/failed/unrecoverable files show them)")
     args = ap.parse_args(argv)
